@@ -9,6 +9,7 @@ services:
       - DOCKER_API_VERSION=1.44
     command:
       - "--api.insecure=true"
+      - "--ping=true"
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
       - "--entrypoints.web.address=:80"

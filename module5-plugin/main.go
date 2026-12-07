@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	defaultRedisAddr           = "redis:6379"
-	defaultRulesURL            = "http://mock_module3/rules.json"
+	defaultRedisAddr           = "m5_quota_redis:6379"
+	defaultRulesURL            = "http://m5_mock_module3/rules.json"
 	defaultPollIntervalSeconds = 5
 	defaultQuotaTTLSeconds     = 86400
 	bytesPerMiB                = int64(1024 * 1024)
