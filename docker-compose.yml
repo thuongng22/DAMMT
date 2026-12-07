@@ -36,6 +36,7 @@ services:
       - "traefik.http.middlewares.my-plugin.plugin.ratelimit.maxreq=10"
       - "traefik.http.middlewares.my-plugin.plugin.ratelimit.redisaddr=redis:6379"
       - "traefik.http.middlewares.my-plugin.plugin.ratelimit.rulesurl=http://mock_module3/rules.json"
+      - "traefik.http.middlewares.my-plugin.plugin.ratelimit.pollintervalseconds=5"
 # GIẢ LẬP MODULE 3 (Cấp API đọc rules cấu hình)
   mock_module3:
     image: nginx:alpine

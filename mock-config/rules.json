@@ -2,21 +2,56 @@
   "rate_limits": [
     {
       "endpoint": "/api",
-      "limit_requests": 10,
-      "time_window_seconds": 1
+      "limits": [
+        {
+          "limit_requests": 10,
+          "period": "second"
+        },
+        {
+          "limit_requests": 50,
+          "period": "minute"
+        }
+      ]
     },
     {
       "endpoint": "/static",
-      "limit_requests": 100,
-      "time_window_seconds": 1
+      "limits": [
+        {
+          "limit_requests": 100,
+          "time_window_seconds": 1
+        },
+        {
+          "limit_requests": 5000,
+          "period": "hour"
+        },
+        {
+          "limit_requests": 50000,
+          "period": "day"
+        }
+      ]
+    },
+    {
+      "endpoint": "/reports",
+      "limits": [
+        {
+          "limit_requests": 5,
+          "time_window_seconds": 10
+        },
+        {
+          "limit_requests": 1000,
+          "period": "week"
+        }
+      ]
+    }
+  ],
+  "quota_limits": [
+    {
+      "user_id": "vip_user_1",
+      "limit_bytes": 1073741824,
+      "reset_period": "monthly"
     }
   ],
   "quotas": [
-    {
-      "user_id": "vip_user_1",
-      "max_bandwidth_mb": 1024,
-      "reset_period": "monthly"
-    },
     {
       "user_id": "normal_user",
       "max_bandwidth_mb": 50,

@@ -103,9 +103,33 @@ for i in $(seq 1 15); do
 done
 ```
 
-Theo cấu hình hiện tại trong `mock-config/rules.json`, endpoint `/api` có giới hạn 10 request/giây.
+Theo cấu hình hiện tại trong `mock-config/rules.json`, endpoint `/api` áp dụng đồng thời nhiều mức giới hạn (điều kiện **VÀ / AND**):
+- **10 requests/giây** (`"period": "second"`)
+- **50 requests/phút** (`"period": "minute"`)
 
-Khi vượt quá số token hiện có, middleware sẽ trả về HTTP `429 Too Many Requests`. Các request được phép tiếp tục đến backend sẽ nhận response HTTP `200 OK`.
+Ngoài ra hệ thống hỗ trợ cấu hình nhiều đơn vị thời gian (`/giây`, `/phút`, `/giờ`, `/ngày`, `/tuần`, hoặc dạng viết tắt `10s`, `5m`, `1h`, `1d`, `1w`) và dạng tổng quát `n requests / x giây` qua `limit_requests` + `time_window_seconds` (ví dụ endpoint `/reports`: `5 requests / 10 giây` **và** `1000 requests / tuần`).
+
+Khi vi phạm bất kỳ mức giới hạn nào, middleware từ chối nguyên tử (không trừ oan token của các mức còn lại) và trả về HTTP `429 Too Many Requests` kèm header `Retry-After`. Các request thỏa mãn tất cả mức giới hạn sẽ nhận response HTTP `200 OK`.
+
+### 3.1b. Kiểm tra điều kiện AND giữa nhiều mức giới hạn (`/api`: 10 req/s và 50 req/phút)
+
+Gửi 6 đợt, mỗi đợt 10 request cách nhau 1.1 giây (mỗi đợt không vượt 10 req/s nhưng tổng 60 request trong 1 phút sẽ vượt 50 req/phút):
+
+```bash
+for batch in $(seq 1 6); do
+  echo "=== Batch $batch ==="
+  for i in $(seq 1 10); do
+    curl -s -o /dev/null -w "%{http_code} " \
+      -H "Host: test.local" \
+      -H "X-User-ID: and_test_user" \
+      "http://localhost:8088/api"
+  done
+  echo ""
+  sleep 1.1
+done
+```
+
+Ở các đợt đầu sẽ trả về `200`, đến khi tổng vượt ngưỡng 50 requests/phút hệ thống sẽ trả về `429` mặc dù hạn mức 10 requests/giây vẫn còn.
 
 **Lưu ý:** Rate limiter sử dụng thuật toán Token Bucket, trong đó token được nạp lại theo thời gian. Vì vậy, kết quả thực tế không nhất thiết luôn là chính xác 10 response `200` rồi 5 response `429` trong mỗi lần chạy.
 
@@ -152,8 +176,12 @@ go test -v ./...
 
 Các test hiện có bao gồm:
 
-- `TestMatchRule`: kiểm tra các trường hợp khớp và không khớp đường dẫn.
-- `TestTokenBucketWithRedis`: kiểm tra khả năng cho phép request, từ chối khi bucket cạn và cho phép request sau khi token được nạp lại.
+- `TestMatchRule`: kiểm tra khớp chính xác, đường dẫn con, không khớp nhầm tiền tố (`/apix`), và ưu tiên khớp đường dẫn dài nhất (`/api/users` > `/api`).
+- `TestParseAndValidateRules`: kiểm tra parse các đơn vị thời gian (`/giây`, `/phút`, `/giờ`, `/ngày`, `/tuần`, `n requests / x giây`), tương thích ngược single-tier, schema `quota_limits` + legacy `quotas`, phát hiện trùng `user_id`, giá trị `<= 0` và overflow `int64`.
+- `TestRulesPollerHotReloadAndRecovery`: kiểm tra tải rule ban đầu, cập nhật nóng không cần restart, giữ rule cũ khi API trả cấu hình lỗi và tự phục hồi khi API hợp lệ trở lại.
+- `TestRedisUnavailableReturns503`: kiểm tra trả về HTTP `503 Service Unavailable` khi Redis không khả dụng.
+- `TestTokenBucketWithRedis` & `TestMultiTierRateLimitANDWithRedis`: kiểm tra Token Bucket đơn mức và đa mức (điều kiện AND, không trừ oan token khi bị từ chối).
+- `TestQuotaEndToEndWithRedis`: kiểm tra cộng dồn upload + download, chặn trước 429 khi upload vượt quota còn lại (giữ nguyên Redis), payload 51 MiB vs 50 MiB, VIP 1 GiB và TTL 86.400s trên khóa `module5:quota:user:<user_id>`.
 
 Lưu ý rằng test tích hợp Redis yêu cầu Redis đang chạy và có thể truy cập qua `127.0.0.1:6379`. Nếu Redis không khả dụng, test này sẽ bị bỏ qua (skip).
 
@@ -172,11 +200,11 @@ curl -i -H "Host: test.local" -H "X-User-ID: normal_user" http://localhost:8088/
 Truy cập vào cơ sở dữ liệu Redis để kiểm tra xem hệ thống đã ghi nhận mức tiêu thụ băng thông của request vừa rồi hay chưa:
 
 ```bash
-sudo docker compose exec redis redis-cli GET module5:quota:normal_user
+sudo docker compose exec redis redis-cli GET module5:quota:user:normal_user
 ```
 
 **Giải thích lệnh và kết quả:**
-- **Lệnh `GET [key]`:** Yêu cầu Redis trả về giá trị đang được lưu trữ của một khóa cụ thể. Ở đây khóa là `module5:quota:normal_user`.
+- **Lệnh `GET [key]`:** Yêu cầu Redis trả về giá trị đang được lưu trữ của một khóa cụ thể. Ở đây khóa là `module5:quota:user:normal_user`.
 - **Kết quả trả về (Ví dụ: `"373"`):** Con số này đại diện cho tổng số Byte mà `normal_user` đã tiêu thụ. Khi có luồng mạng đi qua, Plugin Go đã tự động đo lường kích thước gói tin (dựa trên `Content-Length`) và cộng dồn vào Redis. Số 373 nghĩa là request vừa rồi tiêu tốn 373 Bytes trong quỹ 50MB của người dùng.
 
 ### 4.2. Kiểm tra chu kỳ tự động Reset (Reset Period)
@@ -184,7 +212,7 @@ sudo docker compose exec redis redis-cli GET module5:quota:normal_user
 Hệ thống được thiết kế để tự động làm mới Quota (xóa dữ liệu tiêu thụ về 0) sau một khoảng thời gian (Daily, Weekly, Monthly). Để kiểm tra tính năng đếm ngược này, sử dụng lệnh:
 
 ```bash
-sudo docker compose exec redis redis-cli TTL module5:quota:normal_user
+sudo docker compose exec redis redis-cli TTL module5:quota:user:normal_user
 ```
 
 **Giải thích lệnh và kết quả:**
@@ -214,27 +242,27 @@ curl -s -o /dev/null -w "HTTP Status: %{http_code}\n" \
      http://localhost:8088/
 ```
 
-**Bước 3: Xác minh dữ liệu bị trừ trong Redis**
+**Bước 3: Xác nhận hệ thống từ chối ngay khi upload vượt quota còn lại**
 
-Tiếp tục dùng lệnh kiểm tra dung lượng hiện tại trong kho lưu trữ:
-
-```bash
-sudo docker compose exec redis redis-cli GET module5:quota:normal_user
-```
-
-**Kết quả trả về (Ví dụ: `"106957234"`):** Con số khổng lồ này phản ánh chính xác thuật toán đo đếm 2 chiều. Nó bao gồm ~51MB dung lượng Upload (Client đẩy lên) cộng với ~51MB dung lượng Download (Web Server vọng/echo trả lại kết quả), tổng cộng rơi vào khoảng ~106 triệu Bytes.
-
-**Bước 4: Xác nhận hệ thống khóa truy cập**
-
-Lúc này, quỹ dung lượng của `normal_user` đã vượt quá 50MB (tương đương 52.428.800 Bytes). Bất kỳ request nào tiếp theo cũng sẽ bị chặn lại:
-
-```bash
-curl -i -H "Host: test.local" -H "X-User-ID: normal_user" http://localhost:8088/
-```
-
-**Kết quả mong đợi:** Traefik sẽ từ chối chuyển tiếp request đến backend và trả về lỗi phản hồi ngay tại gateway:
+Vì payload `51 MiB` vượt quá hạn mức `50 MiB` (`52.428.800` Bytes) của `normal_user`, middleware sẽ **chặn ngay trước khi chuyển tiếp sang backend**:
 - **Mã HTTP Status:** `429 Too Many Requests`
 - **Body Response:** `{"error": "Quota Exceeded (Vuot dung luong cho phep)"}`
+- **Giá trị trong Redis:** giữ nguyên mức đã dùng trước đó (không cộng dồn phần dung lượng bị từ chối):
+
+```bash
+sudo docker compose exec redis redis-cli GET module5:quota:user:normal_user
+```
+
+**Bước 4: Kiểm tra kịch bản vượt quota sau khi đã dùng gần hết**
+
+Giả sử đặt mức đã dùng hiện tại là `52428700` Bytes (còn lại 100 Bytes) và gửi thêm 101 Bytes:
+
+```bash
+sudo docker compose exec redis redis-cli SET module5:quota:user:normal_user 52428700 EX 86400
+curl -i -H "Host: test.local" -H "X-User-ID: normal_user" --data "$(python3 -c 'print("a"*101, end="")')" http://localhost:8088/
+```
+
+Hệ thống trả về `HTTP 429` và khóa `module5:quota:user:normal_user` trên Redis vẫn giữ nguyên `52428700`.
 
 ### 4.4. Giám sát băng thông đã dùng và tính toán dung lượng còn lại
 
@@ -243,7 +271,7 @@ Vì hệ thống lưu trữ thông số giới hạn (Max Quota) trên RAM của
 **Lệnh tra cứu số Byte đã xài của một User:**
 
 ```bash
-sudo docker compose exec redis redis-cli GET module5:quota:normal_user
+sudo docker compose exec redis redis-cli GET module5:quota:user:normal_user
 ```
 *(Nếu kết quả trả về `nil`, nghĩa là người dùng này chưa truy cập lần nào trong chu kỳ hiện tại).*
 
@@ -252,7 +280,7 @@ sudo docker compose exec redis redis-cli GET module5:quota:normal_user
 Có thể sử dụng đoạn mã Bash dưới đây để tự động hóa việc lấy dữ liệu từ Redis và tính toán băng thông còn lại (Ví dụ áp dụng cho `normal_user` với quỹ 50MB tương đương 52.428.800 Bytes):
 
 ```bash
-USED=$(sudo docker compose exec -T redis redis-cli GET module5:quota:normal_user | tr -d '\r'); \
+USED=$(sudo docker compose exec -T redis redis-cli GET module5:quota:user:normal_user | tr -d '\r'); \
 USED=${USED:-0}; \
 if [ "$USED" = "nil" ]; then USED=0; fi; \
 MAX=52428800; \
