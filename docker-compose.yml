@@ -1,47 +1,120 @@
 version: '3.8'
 
 services:
-  traefik:
-    image: traefik:v3.2
+  m5_traefik:
+    image: traefik:v3.6
+    container_name: m5_traefik
+    restart: unless-stopped
+    environment:
+      - DOCKER_API_VERSION=1.44
     command:
       - "--api.insecure=true"
       - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
       - "--entrypoints.web.address=:80"
-      # kích hoạt tính năng nạp plugin nội bộ (localPlugins). 
-      # đặt tên biến là 'ratelimit' và trỏ đúng vào đường dẫn import đã khai báo ở .traefik.yml
       - "--experimental.localPlugins.ratelimit.moduleName=github.com/thuongng22/DAMMT/module5-plugin"
     ports:
-      - "8088:80"     # Cổng nhận request từ người dùng
-      - "8080:8080" # Cổng giao diện quản lý (Dashboard)
+      - "8500:80"
+      - "8501:8080"
     volumes:
-     # - /run/user/1000/podman/podman.sock:/var/run/docker.sock
-      - /var/run/docker.sock:/var/run/docker.sock
-     # Mang thư mục ./module5-plugin từ máy Linux nhét thẳng vào thư mục /plugins-local/src/... bên trong máy ảo Traefik để nó đọc được code Go.
-      - ./module5-plugin:/plugins-local/src/github.com/thuongng22/DAMMT/module5-plugin
-  redis:
-    image: redis:alpine
-    ports:
-      - "6379:6379"
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./module5-plugin:/plugins-local/src/github.com/thuongng22/DAMMT/module5-plugin:ro
+    depends_on:
+      - m5_quota_redis
+      - m5_mock_module3
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - proxy_system
 
-  # Dịch vụ ảo để test định tuyến của Module 1
-  app_test:
-    image: traefik/whoami
+  m5_quota_redis:
+    image: redis:7.4.1-alpine3.20
+    container_name: m5_quota_redis
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    expose:
+      - "6379"
+    volumes:
+      - ./data/redis:/data
+      - ./logs/redis:/var/log/redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - proxy_system
+
+  m5_app_test:
+    image: traefik/whoami:v1.10.3
+    container_name: m5_app_test
+    restart: unless-stopped
     labels:
       - "traefik.enable=true"
-      # Module 1 nhận biết request dựa trên Host Header hoặc Path Prefix
-      - "traefik.http.routers.my-app.rule=Host(`test.local`)" 
-      - "traefik.http.services.my-app.loadbalancer.server.port=80"
-      # Khai báo ép request chạy qua code Go 
-      - "traefik.http.routers.my-app.middlewares=my-plugin"
-      - "traefik.http.middlewares.my-plugin.plugin.ratelimit.maxreq=10"
-      - "traefik.http.middlewares.my-plugin.plugin.ratelimit.redisaddr=redis:6379"
-      - "traefik.http.middlewares.my-plugin.plugin.ratelimit.rulesurl=http://mock_module3/rules.json"
-      - "traefik.http.middlewares.my-plugin.plugin.ratelimit.pollintervalseconds=5"
-# GIẢ LẬP MODULE 3 (Cấp API đọc rules cấu hình)
-  mock_module3:
-    image: nginx:alpine
+      - "traefik.http.routers.m5-app.rule=Host(`test.local`)"
+      - "traefik.http.services.m5-app.loadbalancer.server.port=80"
+      - "traefik.http.routers.m5-app.middlewares=m5-plugin"
+      - "traefik.http.middlewares.m5-plugin.plugin.ratelimit.maxreq=10"
+      - "traefik.http.middlewares.m5-plugin.plugin.ratelimit.redisaddr=m5_quota_redis:6379"
+      - "traefik.http.middlewares.m5-plugin.plugin.ratelimit.rulesurl=http://m5_mock_module3/rules.json"
+      - "traefik.http.middlewares.m5-plugin.plugin.ratelimit.pollintervalseconds=5"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - proxy_system
+
+  m5_mock_module3:
+    image: nginx:1.27.3-alpine3.20
+    container_name: m5_mock_module3
+    restart: unless-stopped
     ports:
-      - "8001:80" 
+      - "8502:80"
     volumes:
-      # Ánh xạ thư mục chứa rules.json vào web server
-      - ./mock-config:/usr/share/nginx/html
+      - ./config:/usr/share/nginx/html:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - proxy_system
+
+networks:
+  proxy_system:
+    external: true
